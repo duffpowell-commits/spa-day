@@ -1,0 +1,40 @@
+name: Generic room browser QA
+on:
+  push:
+    branches: [codex/t031-browser-qa]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 5163d403d91f6d0f002c451c50e62248322c8778
+          path: prototype
+      - name: Retrieve and verify frozen web export
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          artifact="repos/$GITHUB_REPOSITORY/actions/artifacts/15765440596"
+          gh api "$artifact" --jq '[.workflow_run.id,.workflow_run.head_sha,.expired]|@tsv' | grep -Fx "$(printf '47182305412\t5163d403d91f6d0f002c451c50e62248322c8778\tfalse')"
+          gh api "$artifact/zip" > "$RUNNER_TEMP/web.zip"
+          echo "a780b4d9b5b809c6126a765e244569f79ffa93e7c00328ba10c237d52440a1e3  $RUNNER_TEMP/web.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/web.zip" -d "$RUNNER_TEMP/web"
+      - name: Prepare two isolated mobile browser contexts
+        run: |
+          python -m pip install playwright==1.55.0 Pillow==11.3.0
+          python -m playwright install chromium
+      - name: Exercise generic room against disposable Supabase
+        working-directory: prototype
+        run: |
+          set -eu
+          npx --yes supabase@2.75.0 init
+          sed -i 's/enable_anonymous_sign_ins = false/enable_anonymous_sign_ins = true/' supabase/config.toml
+          npx --yes supabase@2.75.0 start >"$RUNNER_TEMP/backend.log" 2>&1
+          eval "$(npx --yes supabase@2.75.0 status -o env 2>/dev/null | grep -E '^(API_URL|ANON_KEY)=')"
+          python -m http.server 9876 --bind 127.0.0.1 --directory "$RUNNER_TEMP/web" >"$RUNNER_TEMP/http.log" 2>&1 &
+          API_URL="$API_URL" ANON_KEY="$ANON_KEY" python ../tests/browser_room.py
