@@ -1,7 +1,8 @@
 """Exercise the frozen Godot canvas through normal touch and keyboard input."""
+import base64
 import io
 import os
-import time
+from urllib.parse import urlsplit
 from contextlib import contextmanager
 
 from PIL import Image
@@ -25,7 +26,12 @@ def setup(page):
 
 
 def pixel(page, x, y, rgb):
-    raw = Image.open(io.BytesIO(page.screenshot(timeout=5000))).convert("RGB")
+    session = page.context.new_cdp_session(page)
+    try:
+        data = session.send("Page.captureScreenshot", {"format":"png","fromSurface":True})["data"]
+    finally:
+        session.detach()
+    raw = Image.open(io.BytesIO(base64.b64decode(data))).convert("RGB")
     actual = raw.getpixel((round(x * .75), round(y * .75)))
     return max(abs(a-b) for a,b in zip(actual,rgb)) < 9
 
@@ -40,6 +46,8 @@ def wait_pixel(page, x, y, color, label):
 
 def open_room(page):
     page.goto("http://127.0.0.1:9876")
+    page.locator("#canvas").wait_for(state="visible", timeout=60000)
+    page.wait_for_timeout(3000)
     wait_pixel(page, 175, 550, (230,166,171), "initial rose avatar")
 
 
@@ -73,7 +81,9 @@ def run():
                     has_touch=True, is_mobile=True) for _ in range(2)]
         a, b = [context.new_page() for context in contexts]
         for page in (a,b):
+            page.on("response", lambda response: print("HTTP", response.status, urlsplit(response.url).path, flush=True) if (response.status >= 400 or "/auth/" in response.url) else None)
             open_room(page)
+            print("PASS initial avatar visible", flush=True)
         first, code = enter(a)
         second, joined = enter(b, code)
         assert first != second and joined == code
