@@ -25,20 +25,23 @@ def setup(page):
     field(page, 170, os.environ["ANON_KEY"])
 
 
-def pixel(page, x, y, rgb):
+def capture(page):
     session = page.context.new_cdp_session(page)
     try:
         data = session.send("Page.captureScreenshot", {"format":"png","fromSurface":True})["data"]
     finally:
         session.detach()
-    raw = Image.open(io.BytesIO(base64.b64decode(data))).convert("RGB")
-    actual = raw.getpixel((round(x * .75), round(y * .75)))
+    return Image.open(io.BytesIO(base64.b64decode(data))).convert("RGB")
+
+
+def matches(frame, x, y, rgb):
+    actual = frame.getpixel((round(x * .75), round(y * .75)))
     return max(abs(a-b) for a,b in zip(actual,rgb)) < 9
 
 
 def wait_pixel(page, x, y, color, label):
     for _ in range(45):
-        if pixel(page, x, y, color):
+        if matches(capture(page), x, y, color):
             return
         page.wait_for_timeout(450)
     raise AssertionError(label)
@@ -88,16 +91,40 @@ def run():
         second, joined = enter(b, code)
         assert first != second and joined == code
         print("PASS two distinct identities joined one room", flush=True)
-        def observe():
-            for page in (a,b):
-                wait_pixel(page, 145, 505, (163,186,217), "Ocean at first rug location")
-                wait_pixel(page, 395, 625, (164,196,165), "Sage at second rug location")
+        rose = (230, 166, 171)
+        rug = (245, 229, 207)
+        ocean = (163, 186, 217)
+        sage = (164, 196, 165)
+
+        def observe(first_moved, second_moved):
+            # Read all four probes from one frame per client. Bare rug at a
+            # destination excludes a preexisting avatar; at its origin it
+            # excludes both a stale Rose and a recolored stationary avatar.
+            probes = [
+                (175, 550, rug if first_moved else rose),
+                (365, 550, rug if second_moved else rose),
+                (145, 505, ocean if first_moved else rug),
+                (395, 625, sage if second_moved else rug),
+            ]
+            for client, page in enumerate((a, b), start=1):
+                for _ in range(45):
+                    frame = capture(page)
+                    if all(matches(frame, *probe) for probe in probes):
+                        break
+                    page.wait_for_timeout(450)
+                else:
+                    raise AssertionError(f"client {client} scene mismatch: {first_moved=}, {second_moved=}")
+
+        observe(False, False)
+        print("PASS both origins Rose and both destinations bare on both clients", flush=True)
         tap(a,430,748)
         tap(a,145,482)
+        observe(True, False)
+        print("PASS first move visible on both clients; second avatar stationary", flush=True)
         tap(b,270,748)
         tap(b,395,602)
-        observe()
-        print("PASS both canvases show both moved avatars in selected outfits", flush=True)
+        observe(True, True)
+        print("PASS reciprocal moves: both origins bare and both destination outfits visible", flush=True)
         for context, page, identity in zip(contexts,(a,b),(first,second)):
             context.set_offline(True)
             page.wait_for_timeout(3500)
@@ -107,8 +134,8 @@ def run():
             wait_pixel(page,175,550,(230,166,171),"reopened local room")
             setup(page)
             resume(page, identity)
-            observe()
-        print("PASS each identity resumed after disconnect and reload with reciprocal progress", flush=True)
+            observe(True, True)
+        print("PASS manual resume after disconnect and after reload: both original identities and moved outfits", flush=True)
         browser.close()
 
 
