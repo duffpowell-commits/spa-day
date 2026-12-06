@@ -1,0 +1,44 @@
+name: Prototype artifact
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Godot 4.7.2
+        run: |
+          set -euo pipefail
+          version=4.7.2-stable
+          curl -fsSL "https://github.com/godotengine/godot-builds/releases/download/$version/Godot_v${version}_linux.x86_64.zip" -o /tmp/godot.zip
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          sudo install "/tmp/godot/Godot_v${version}_linux.x86_64" /usr/local/bin/godot
+          curl -fsSL "https://github.com/godotengine/godot-builds/releases/download/$version/Godot_v${version}_export_templates.tpz" -o /tmp/templates.zip
+          unzip -q /tmp/templates.zip -d /tmp/templates
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+          mv /tmp/templates/templates/* "$HOME/.local/share/godot/export_templates/4.7.2.stable/"
+      - name: Engine tests
+        run: |
+          godot --headless --path . --import
+          timeout 60 tests/run.sh
+      - name: Local Supabase integration
+        run: |
+          npx --yes supabase@2.75.0 init
+          sed -i 's/enable_anonymous_sign_ins = false/enable_anonymous_sign_ins = true/' supabase/config.toml
+          npx --yes supabase@2.75.0 start >/tmp/spa-supabase-start.log 2>&1
+          eval "$(npx --yes supabase@2.75.0 status -o env 2>/dev/null | grep -E '^(API_URL|ANON_KEY)=')"
+          SPA_LOCAL_URL="$API_URL" SPA_LOCAL_KEY="$ANON_KEY" python3 tests/test_backend.py -v
+      - name: Export single-threaded Web
+        run: |
+          mkdir -p build/web
+          godot --headless --path . --export-release Web build/web/index.html
+          test -s build/web/index.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spa-day-web
+          path: build/web/
+          if-no-files-found: error
