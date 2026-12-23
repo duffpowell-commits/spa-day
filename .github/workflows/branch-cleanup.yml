@@ -1,0 +1,57 @@
+name: branch-cleanup
+# Duff's one-tap cleanup of old branches (Dec 23, 2026). This never goes to main: it lives on its own draft pull request.
+# Opening or changing the pull request only CHECKS, with read-only access. Deleting starts only when Duff adds the
+# label duff-delete-old-branches. Agents never add that label.
+on:
+  pull_request:
+    types: [opened, synchronize, labeled]
+permissions: {}
+concurrency:
+  group: branch-cleanup
+jobs:
+  check:
+    if: github.event.action != 'labeled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: python3 cleanup/cleanup.py check
+  delete:
+    if: github.event.action == 'labeled' && github.event.label.name == 'duff-delete-old-branches' && github.event.sender.login == 'duffpowell-commits'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Delete what is on the list, say what happened, then tidy this pull request away
+        shell: bash
+        run: |
+          set +e
+          python3 cleanup/cleanup.py delete > result.md; code=$?
+          cat result.md
+          head -c 60000 result.md > body.md
+          gh api "repos/$REPO/issues/$PR/comments" -F body=@body.md --jq .html_url
+          if [ "$code" = 0 ]; then
+            gh api -X PATCH "repos/$REPO/pulls/$PR" -f state=closed --jq .state
+            git push "--force-with-lease=refs/heads/$HEAD_REF:$HEAD_SHA" origin ":refs/heads/$HEAD_REF"
+          fi
+          exit "$code"
